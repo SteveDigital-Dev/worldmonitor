@@ -1,10 +1,13 @@
-# AGENTS.md
+> **DOX Core Contract**
+> - **Read Before Editing:** Read this file and any child `AGENTS.md` in the subdirectory you are about to touch.
+> - **Update After Editing:** If you add a subdir or major component, update the Child DOX Index below.
+> - **Hierarchy:** Parent contracts set global rules. Child contracts add local rules. No child may contradict a parent.
 
-Agent entry point for WorldMonitor. Read this first, then follow links for depth.
+# AGENTS.md — WorldMonitor
 
-## What This Project Is
+## Purpose
 
-Real-time global intelligence dashboard. TypeScript SPA (Vite + Preact) with 86 panel components, 60+ Vercel Edge API endpoints, a Tauri desktop app with Node.js sidecar, and a Railway relay service. Aggregates 30+ external data sources (geopolitics, military, finance, climate, cyber, maritime, aviation).
+Real-time global intelligence dashboard. TypeScript SPA (Vite + Preact) with 86 panel components, 60+ Vercel Edge API endpoints, a Tauri desktop app with Node.js sidecar, and a Railway relay service. Aggregates 30+ external data sources across geopolitics, military, finance, climate, cyber, maritime, and aviation domains.
 
 ## Repository Map
 
@@ -25,19 +28,17 @@ Real-time global intelligence dashboard. TypeScript SPA (Vite + Preact) with 86 
 │   ├── _*.js               # Shared helpers (CORS, rate-limit, API key, relay)
 │   ├── health.js           # Health check endpoint
 │   ├── bootstrap.js        # Bulk data hydration endpoint
-│   └── <domain>/           # Domain-specific endpoints (aviation/, climate/, etc.)
-├── server/                 # Server-side shared code (used by Edge Functions)
+│   └── <domain>/           # Domain endpoints: aviation, conflict, climate, economic, etc.
+├── server/                 # Server-side shared code (bundled into Edge Functions)
 │   ├── _shared/            # Redis, rate-limit, LLM, caching, response headers
 │   ├── gateway.ts          # Domain gateway factory (CORS, auth, cache tiers)
 │   ├── router.ts           # Route matching
-│   └── worldmonitor/       # Domain handlers (mirrors proto service structure)
+│   └── worldmonitor/       # Domain RPC handlers (mirrors proto service structure)
 ├── proto/                  # Protobuf definitions (sebuf framework)
-│   ├── buf.yaml            # Buf configuration
-│   └── worldmonitor/       # Service definitions with HTTP annotations
-├── shared/                 # Cross-platform data (JSON configs for markets, RSS domains)
+├── shared/                 # Cross-platform JSON configs (markets, RSS domains)
+├── convex/                 # Convex backend (auth, users, payments, alerts, preferences)
 ├── scripts/                # Seed scripts, build helpers, data fetchers
 ├── src-tauri/              # Tauri desktop shell (Rust + Node.js sidecar)
-│   └── sidecar/            # Node.js sidecar API server
 ├── tests/                  # Unit/integration tests (node:test runner)
 ├── e2e/                    # Playwright E2E specs
 ├── docs/                   # Mintlify documentation site
@@ -49,15 +50,15 @@ Real-time global intelligence dashboard. TypeScript SPA (Vite + Preact) with 86 
 ## How to Run
 
 ```bash
-npm install              # Install deps (also runs blog-site postinstall)
+npm install              # Install deps
 npm run dev              # Start Vite dev server (full variant)
 npm run dev:tech         # Start tech-only variant
 npm run typecheck        # tsc --noEmit (strict mode)
-npm run typecheck:api    # Typecheck API layer separately
-npm run test:data        # Run unit/integration tests
-npm run test:sidecar     # Run sidecar + API handler tests
-npm run test:e2e         # Run all Playwright E2E tests
-make generate            # Regenerate proto stubs + per-service & unified OpenAPI specs (requires buf + sebuf v0.11.0 plugins)
+npm run typecheck:api    # Typecheck API layer
+npm run test:data        # Unit/integration tests
+npm run test:sidecar     # Sidecar + API handler tests
+npm run test:e2e         # Playwright E2E tests
+make generate            # Regenerate proto stubs + OpenAPI specs
 ```
 
 ## Architecture Rules
@@ -74,19 +75,22 @@ types -> config -> services -> components -> app -> App.ts
 - `components/` imports from all above
 - `app/` orchestrates components and services
 
-### API Layer Constraints
+### API Layer Hard Constraints
 
-- `api/*.js` are Vercel Edge Functions: **self-contained JS only**
-- They CANNOT import from `../src/` or `../server/` (different runtime)
-- Only same-directory `_*.js` helpers and npm packages
-- Enforced by `tests/edge-functions.test.mjs` and pre-push hook esbuild check
+- `api/*.js` files are Vercel Edge Functions — **self-contained JS only**
+- They **cannot** import from `../src/` or `../server/` (different runtime)
+- Only same-directory `_*.js` helpers and npm packages allowed
+- Enforced by `tests/edge-functions.test.mjs` and the pre-push hook esbuild check
+- `fetch.bind(globalThis)` is BANNED — use `(...args) => globalThis.fetch(...args)`
+- Edge Functions cannot use `node:http`, `node:https`, `node:zlib`
+- Always include a `User-Agent` header in server-side fetch calls
 
 ### Server Layer
 
 - `server/` code is bundled INTO Edge Functions at deploy time via gateway
 - `server/_shared/` contains Redis client, rate limiting, LLM helpers
-- `server/worldmonitor/<domain>/` has RPC handlers matching proto services
-- All handlers use `cachedFetchJson()` for Redis caching with stampede protection
+- All handlers use `cachedFetchJson()` — cache key MUST include request-varying params
+- Cache tiers: fast (5m), medium (10m), slow (30m), static (2h), daily (24h)
 
 ### Proto Contract Flow
 
@@ -97,21 +101,7 @@ proto/ definitions -> buf generate -> src/generated/{client,server}/ -> handlers
 - GET fields need `(sebuf.http.query)` annotation
 - `repeated string` fields need `parseStringArray()` in handler
 - `int64` maps to `string` in TypeScript
-- CI checks proto freshness via `.github/workflows/proto-check.yml`
-
-## Variant System
-
-The app ships multiple variants with different panel/layer configurations:
-
-- `full` (default): All features
-- `tech`: Technology-focused subset
-- `finance`: Financial markets focus
-- `commodity`: Commodity markets focus
-- `happy`: Positive news only
-
-Variant is set via `VITE_VARIANT` env var. Config lives in `src/config/variants/`.
-
-## Key Patterns
+- Do not hand-edit `src/generated/` — always regenerate via `make generate`
 
 ### Adding a New API Endpoint
 
@@ -120,7 +110,9 @@ Variant is set via `VITE_VARIANT` env var. Config lives in `src/config/variants/
 3. Run `make generate`
 4. Create handler in `server/worldmonitor/<domain>/`
 5. Wire handler in domain's `handler.ts`
-6. Use `cachedFetchJson()` for caching, include request params in cache key
+6. Use `cachedFetchJson()` with request params in cache key
+7. Wire bootstrap hydration in `api/bootstrap.js`
+8. Write `seed-meta:<key>` in seed script for health monitoring
 
 ### Adding a New Panel
 
@@ -129,47 +121,30 @@ Variant is set via `VITE_VARIANT` env var. Config lives in `src/config/variants/
 3. Add to variant configs in `src/config/variants/`
 4. Wire data loading in `src/app/data-loader.ts`
 
-### Circuit Breakers
+## Variant System
 
-- `src/utils/circuit-breaker.ts` for client-side
-- Used in data loaders to prevent cascade failures
-- Separate breaker per data domain
+The app ships multiple variants controlled by `VITE_VARIANT` env var:
 
-### Caching
+- `full` (default) — all features
+- `tech` — technology-focused subset
+- `finance` — financial markets focus
+- `commodity` — commodity markets focus
+- `happy` — positive news only
 
-- Redis (Upstash) via `server/_shared/redis.ts`
-- `cachedFetchJson()` coalesces concurrent cache misses
-- Cache tiers: fast (5m), medium (10m), slow (30m), static (2h), daily (24h)
-- Cache key MUST include request-varying params
+Config lives in `src/config/variants/`.
 
 ## Testing
 
-- **Unit/Integration**: `tests/*.test.{mjs,mts}` using `node:test` runner
-- **Sidecar tests**: `api/*.test.mjs`, `src-tauri/sidecar/*.test.mjs`
+- **Unit/Integration**: `tests/*.test.{mjs,mts}` using `node:test`
+- **Sidecar**: `api/*.test.mjs`, `src-tauri/sidecar/*.test.mjs`
 - **E2E**: `e2e/*.spec.ts` using Playwright
-- **Visual regression**: Golden screenshot comparison per variant
+- **Visual regression**: golden screenshot comparison per variant
 
-## CI Checks (GitHub Actions)
+## CI / Pre-Push
 
-| Workflow | Trigger | What it checks |
-|---|---|---|
-| `typecheck.yml` | PR + push to main | `tsc --noEmit` for src and API |
-| `lint.yml` | PR (markdown changes) | markdownlint-cli2 |
-| `proto-check.yml` | PR (proto changes) | Generated code freshness |
-| `build-desktop.yml` | Manual | Tauri desktop build |
-| `test-linux-app.yml` | Manual | Linux AppImage smoke test |
+Pre-push hook runs: TypeScript check → CJS syntax → esbuild bundle → edge import guardrail → markdown lint → MDX lint → version sync.
 
-## Pre-Push Hook
-
-Runs automatically before `git push`:
-
-1. TypeScript check (src + API)
-2. CJS syntax validation
-3. Edge function esbuild bundle check
-4. Edge function import guardrail test
-5. Markdown lint
-6. MDX lint (Mintlify compatibility)
-7. Version sync check
+CI workflows: `typecheck.yml`, `lint.yml`, `proto-check.yml`, `build-desktop.yml`, `test-linux-app.yml`.
 
 ## Deployment
 
@@ -180,19 +155,33 @@ Runs automatically before `git push`:
 
 ## Critical Conventions
 
-- `fetch.bind(globalThis)` is BANNED. Use `(...args) => globalThis.fetch(...args)` instead
-- Edge Functions cannot use `node:http`, `node:https`, `node:zlib`
-- Always include `User-Agent` header in server-side fetch calls
-- Yahoo Finance requests must be staggered (150ms delays)
-- New data sources MUST have bootstrap hydration wired in `api/bootstrap.js`
+- Yahoo Finance requests must be staggered with 150ms delays
+- New data sources MUST have bootstrap hydration in `api/bootstrap.js`
 - Redis seed scripts MUST write `seed-meta:<key>` for health monitoring
+- `src/generated/` is DO NOT EDIT — always regenerate
 
 ## External References
 
-- [Architecture (system reference)](ARCHITECTURE.md)
-- [Design Philosophy (why decisions were made)](docs/architecture.mdx)
-- [Contributing guide](CONTRIBUTING.md)
-- [Data sources catalog](docs/data-sources.mdx)
-- [Health endpoints](docs/health-endpoints.mdx)
-- [Adding endpoints guide](docs/adding-endpoints.mdx)
-- [API reference (OpenAPI)](docs/api/)
+- `ARCHITECTURE.md` — system reference
+- `docs/architecture.mdx` — design philosophy
+- `CONTRIBUTING.md` — contributing guide
+- `docs/data-sources.mdx` — data sources catalog
+- `docs/adding-endpoints.mdx` — endpoint guide
+- `docs/api/` — OpenAPI reference
+
+## Child DOX Index
+
+| Path | Purpose |
+|---|---|
+| `src/AGENTS.md` | Browser SPA source tree |
+| `api/AGENTS.md` | Vercel Edge Functions |
+| `server/AGENTS.md` | Server-side shared code and domain handlers |
+| `convex/AGENTS.md` | Convex backend (auth, payments, alerts) |
+| `src-tauri/AGENTS.md` | Tauri desktop shell and Node.js sidecar |
+| `proto/AGENTS.md` | Protobuf definitions |
+| `tests/AGENTS.md` | Unit and integration tests |
+| `e2e/AGENTS.md` | Playwright E2E test specs |
+| `scripts/AGENTS.md` | Seed scripts and build helpers |
+| `docs/AGENTS.md` | Mintlify documentation site |
+| `blog-site/AGENTS.md` | Static blog source |
+| `graphify-out/AGENTS.md` | Auto-generated — do not hand-edit |
